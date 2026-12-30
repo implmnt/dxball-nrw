@@ -1,0 +1,1531 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DX-Ball 2 — No Rest for the Wicked</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@400;600;700&family=Cinzel:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    min-height: 100vh;
+    background: #0a0705;
+    background-image:
+      radial-gradient(ellipse at 50% -10%, #2a1a10 0%, #120b07 45%, #060403 75%),
+      repeating-linear-gradient(0deg, rgba(0,0,0,.25) 0 2px, transparent 2px 6px);
+    display: flex; align-items: center; justify-content: center;
+    font-family: 'Cinzel', 'Palatino Linotype', Georgia, serif;
+    color: #d8c9a8;
+    user-select: none;
+  }
+  #wrap { width: 640px; max-width: 96vw; display: flex; flex-direction: column; gap: 8px; padding: 12px 0; }
+  #hud {
+    display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-family: 'Cinzel', Georgia, serif;
+    font-size: 14px; font-weight: 700; letter-spacing: 2px; color: #c9a24a;
+    text-shadow: 0 0 12px rgba(200, 120, 30, .35), 0 1px 2px #000;
+    padding: 0 2px;
+  }
+  canvas {
+    display: block; width: 100%; height: auto;
+    background: #0a0705;
+    cursor: none;
+    border: 3px solid #3a2c1a;
+    border-radius: 6px;
+    box-shadow:
+      0 0 0 1px #14100a,
+      0 0 60px rgba(120, 60, 10, .18),
+      inset 0 0 40px rgba(0, 0, 0, .6);
+  }
+  #help { font-size: 12px; color: #7a6a4d; text-align: center; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <span id="hud-score">ОЧКИ: 0</span>
+    <span id="hud-high">РЕКОРД: 0</span>
+    <span id="hud-level">УРОВЕНЬ: 1</span>
+    <span id="hud-lives">ЖИЗНИ: ●●●</span>
+  </div>
+  <canvas id="game" width="640" height="520"></canvas>
+  <div id="help">← → / A D / мышь — движение · Пробел / клик — пуск мяча и лазер · P — пауза</div>
+</div>
+<script>
+"use strict";
+
+// ================= canvas / HUD =================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const hudScore = document.getElementById('hud-score');
+const hudHigh  = document.getElementById('hud-high');
+const hudLevel = document.getElementById('hud-level');
+const hudLives = document.getElementById('hud-lives');
+
+// ================= constants =================
+const BRICK_COLS = 14;
+const BRICK_W = 42, BRICK_H = 18, BRICK_GAP = 2;
+const FIELD_X = (W - (BRICK_COLS * (BRICK_W + BRICK_GAP) - BRICK_GAP)) / 2;
+const FIELD_Y = 56;
+
+const PADDLE_Y = H - 26, PADDLE_H = 12;
+const PADDLE_W = 92, PADDLE_WIDE = 140, PADDLE_NARROW = 60;
+const PADDLE_SPEED = 470;
+
+const BALL_R = 6;
+const POWERUP_FALL = 130;
+const LASER_SPEED = 560;
+const DROP_CHANCE = 0.16;
+
+// NRW-палитра: камень, ржавое железо, латунь, кровь, мох
+const BRICK_COLORS = {
+  '1': '#7e2a22', '2': '#8f4d22', '3': '#a8792a', '4': '#4c6330',
+  '5': '#35695e', '6': '#43566b', '7': '#54406b', '8': '#7c4550',
+  'T': '#5f5b52', 'X': '#2a2723', 'P': '#b8912f'
+};
+
+const FONT_GOTHIC = "'Grenze Gotisch', 'Palatino Linotype', Georgia, serif";
+
+// ================= процедурные текстуры =================
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  if (f >= 0) { r += (255 - r) * f; g += (255 - g) * f; b += (255 - b) * f; }
+  else { r *= 1 + f; g *= 1 + f; b *= 1 + f; }
+  return 'rgb(' + (r | 0) + ',' + (g | 0) + ',' + (b | 0) + ')';
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const brickTexCache = {};
+
+function makeBrickTexture(type, dmg) {
+  const w = BRICK_W, h = BRICK_H;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const base = BRICK_COLORS[type] || '#666';
+  const rnd = mulberry32(type.charCodeAt(0) * 7919 + (dmg || 0) * 104729 + 13);
+
+  // основа: вертикальный градиент камня
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, shade(base, 0.14));
+  grad.addColorStop(0.5, base);
+  grad.addColorStop(1, shade(base, -0.42));
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+
+  // крапинки шума (зернистость камня/рыжжи)
+  for (let i = 0; i < 70; i++) {
+    const x = rnd() * w, y = rnd() * h;
+    const light = rnd() > 0.5;
+    g.fillStyle = light
+      ? 'rgba(255,240,210,' + (0.03 + rnd() * 0.07).toFixed(3) + ')'
+      : 'rgba(0,0,0,' + (0.05 + rnd() * 0.12).toFixed(3) + ')';
+    g.fillRect(x, y, 1 + rnd() * 2, 1 + rnd() * 1.5);
+  }
+
+  // потёртые сколы по углам
+  g.fillStyle = 'rgba(0,0,0,0.35)';
+  if (rnd() > 0.4) g.fillRect(0, 0, 2 + rnd() * 3, 2);
+  if (rnd() > 0.4) g.fillRect(w - 3 - rnd() * 2, h - 2, 3, 2);
+
+  // фаска: свет сверху/слева, тень снизу/справа
+  g.fillStyle = 'rgba(255,235,200,0.22)';
+  g.fillRect(1, 1, w - 2, 1);
+  g.fillRect(1, 1, 1, h - 2);
+  g.fillStyle = 'rgba(0,0,0,0.45)';
+  g.fillRect(1, h - 2, w - 2, 1);
+  g.fillRect(w - 2, 1, 1, h - 2);
+  g.strokeStyle = 'rgba(0,0,0,0.65)';
+  g.lineWidth = 1;
+  g.strokeRect(0.5, 0.5, w - 1, h - 1);
+
+  if (type === 'T') {
+    // кованые заклёпки
+    g.fillStyle = 'rgba(220,210,190,0.35)';
+    for (const rx of [5, w - 6]) {
+      g.beginPath(); g.arc(rx, h / 2, 1.6, 0, Math.PI * 2); g.fill();
+    }
+    if (dmg === 1) {
+      // трещины на повреждённом
+      g.strokeStyle = 'rgba(0,0,0,0.7)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(w * 0.32, 0);
+      g.lineTo(w * 0.42, h * 0.45);
+      g.lineTo(w * 0.3, h * 0.7);
+      g.lineTo(w * 0.4, h);
+      g.moveTo(w * 0.68, 0);
+      g.lineTo(w * 0.6, h * 0.55);
+      g.lineTo(w * 0.72, h);
+      g.stroke();
+      g.strokeStyle = 'rgba(255,240,210,0.12)';
+      g.beginPath();
+      g.moveTo(w * 0.32 + 1, 0);
+      g.lineTo(w * 0.42 + 1, h * 0.45);
+      g.stroke();
+    }
+  }
+
+  if (type === 'X') {
+    // неразрушимый Abyss-железо: диагональная насечка + заклёпки
+    g.save();
+    g.beginPath(); g.rect(0, 0, w, h); g.clip();
+    g.strokeStyle = 'rgba(190,200,215,0.10)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let i = -h; i < w; i += 6) {
+      g.moveTo(i, h); g.lineTo(i + h, 0);
+    }
+    g.stroke();
+    g.restore();
+    g.fillStyle = 'rgba(200,205,215,0.4)';
+    for (const rx of [4, w / 2, w - 4]) {
+      g.beginPath(); g.arc(rx, h / 2, 1.4, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(0,0,0,0.5)';
+      g.beginPath(); g.arc(rx + 0.5, h / 2 + 0.5, 0.7, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(200,205,215,0.4)';
+    }
+  }
+
+  if (type === 'P') {
+    // золотая реликвия
+    const gg = g.createLinearGradient(0, 0, 0, h);
+    gg.addColorStop(0, '#e8c96a');
+    gg.addColorStop(0.5, '#b8912f');
+    gg.addColorStop(1, '#6e5216');
+    g.fillStyle = gg;
+    g.fillRect(1, 1, w - 2, h - 2);
+    g.strokeStyle = 'rgba(60,40,5,0.8)';
+    g.strokeRect(1.5, 1.5, w - 3, h - 3);
+    g.font = 'bold 12px ' + FONT_GOTHIC;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#3a2a08';
+    g.fillText('✦', w / 2, h / 2 + 1);
+  }
+
+  return c;
+}
+
+function brickTexture(br) {
+  const key = br.type + (br.type === 'T' ? br.hp : '');
+  let tex = brickTexCache[key];
+  if (!tex) tex = brickTexCache[key] = makeBrickTexture(br.type, br.type === 'T' ? br.hp : 0);
+  return tex;
+}
+
+// ================= огненные спрайты (мягкие радиальные градиенты) =================
+function makeGlowSprite(stops) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  for (const s of stops) grad.addColorStop(s[0], s[1]);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  return c;
+}
+const SPR = {
+  // языки пламени — цветовая рампа по стадии жизни частицы
+  white:  makeGlowSprite([[0, 'rgba(255,252,235,1)'], [0.25, 'rgba(255,238,180,0.95)'], [0.6, 'rgba(255,190,90,0.45)'], [1, 'rgba(255,140,40,0)']]),
+  yellow: makeGlowSprite([[0, 'rgba(255,236,160,1)'], [0.3, 'rgba(255,196,90,0.85)'], [0.65, 'rgba(240,130,40,0.35)'], [1, 'rgba(200,80,20,0)']]),
+  orange: makeGlowSprite([[0, 'rgba(255,180,80,0.95)'], [0.35, 'rgba(235,110,35,0.7)'], [0.7, 'rgba(180,60,15,0.25)'], [1, 'rgba(120,30,5,0)']]),
+  red:    makeGlowSprite([[0, 'rgba(220,90,35,0.8)'], [0.4, 'rgba(160,45,15,0.5)'], [0.75, 'rgba(90,20,8,0.15)'], [1, 'rgba(40,8,2,0)']]),
+  deepred: makeGlowSprite([[0, 'rgba(185,55,22,0.65)'], [0.45, 'rgba(125,28,10,0.38)'], [0.8, 'rgba(65,13,5,0.1)'], [1, 'rgba(28,5,2,0)']]),
+  // отброс огня на окружение — очень мягкое затухание, как у костра в NRW
+  light:  makeGlowSprite([[0, 'rgba(255,175,85,0.5)'], [0.35, 'rgba(235,115,40,0.24)'], [0.7, 'rgba(160,50,15,0.07)'], [1, 'rgba(80,20,5,0)']]),
+  ember:  makeGlowSprite([[0, 'rgba(255,245,210,1)'], [0.2, 'rgba(255,190,90,0.9)'], [0.55, 'rgba(255,110,30,0.35)'], [1, 'rgba(200,60,10,0)']]),
+  smoke:  makeGlowSprite([[0, 'rgba(82,72,62,0.5)'], [0.45, 'rgba(52,45,38,0.32)'], [0.8, 'rgba(34,28,22,0.1)'], [1, 'rgba(20,16,12,0)']])
+};
+// стадия пламени: белое ядро → жёлтый → оранжевый → тлеющий красный
+function fireSprite(k) {
+  if (k < 0.2) return SPR.white;
+  if (k < 0.45) return SPR.yellow;
+  if (k < 0.72) return SPR.orange;
+  return SPR.red;
+}
+
+// bonus capsules: E life, W wide, N narrow(bad), M multiball,
+// L laser, S slow, F fast(bad), C glue
+const POWERUPS = {
+  E: { color: '#7ba05b', label: '+1', desc: '+1 жизнь' },
+  W: { color: '#7a9cc4', label: 'W', desc: 'Широкая ракетка', time: 'wide',   dur: 12 },
+  N: { color: '#8a8f96', label: 'N', desc: 'Узкая ракетка!',  time: 'narrow', dur: 9 },
+  M: { color: '#d9a441', label: 'M', desc: 'Мультибол!' },
+  L: { color: '#e0662a', label: 'L', desc: 'Лазер!',          time: 'laser',  dur: 12 },
+  S: { color: '#4e8f8a', label: 'S', desc: 'Медленный мяч',   time: 'slow',   dur: 10 },
+  F: { color: '#a0522d', label: 'F', desc: 'Быстрый мяч!',    time: 'fast',   dur: 8 },
+  C: { color: '#7d6ba0', label: 'C', desc: 'Клей',            time: 'glue',   dur: 10 }
+};
+const DROP_POOL = ['W','W','M','M','L','L','S','S','C','C','N','F','E'];
+
+const TIME_FX = {
+  wide:   { label: 'W', color: '#7a9cc4' },
+  narrow: { label: 'N', color: '#8a8f96' },
+  laser:  { label: 'L', color: '#e0662a' },
+  slow:   { label: 'S', color: '#4e8f8a' },
+  fast:   { label: 'F', color: '#a0522d' },
+  glue:   { label: 'C', color: '#7d6ba0' }
+};
+
+// ================= levels =================
+// '.' empty | 1-8 colored (1 hit) | T tough (2 hits) | X indestructible | P guaranteed bonus
+const LEVELS = [
+  [ // 1
+    "11111111111111",
+    "222222PP222222",
+    "33333333333333",
+    "44444444444444"
+  ],
+  [ // 2 checkerboard
+    "1.1.1.1.1.1.1.",
+    ".2.2.2.2.2.2.2",
+    "3.3.3.3.3.3.3.",
+    ".4.4.4.4.4.4.4",
+    "5.5.5.5.5.5.5."
+  ],
+  [ // 3 pyramid
+    "......11......",
+    ".....1221.....",
+    "....123321....",
+    "...12344321...",
+    "..1234554321..",
+    ".123456654321."
+  ],
+  [ // 4 fortress
+    "11111111111111",
+    "1TTTTTTTTTTTT1",
+    "1T1111111111T1",
+    "1T1PP1111PP1T1",
+    "1T1111111111T1",
+    "1TTTTTTTTTTTT1",
+    "11111111111111"
+  ],
+  [ // 5 stairs
+    "66............",
+    "..55..........",
+    "....44........",
+    "......33......",
+    "........22....",
+    "..........11.."
+  ],
+  [ // 6 waves
+    "2.2.2.2.2.2.2.",
+    ".3.3.3.3.3.3.3",
+    "2.2.2.2.2.2.2.",
+    ".3.3.3.3.3.3.3",
+    "....PPPP......"
+  ],
+  [ // 7 towers
+    "5555..XX..5555",
+    "5555..XX..5555",
+    "..............",
+    "666666PP666666",
+    "..............",
+    "77777777777777"
+  ],
+  [ // 8 weave
+    "1.1.1.1.1.1.1.",
+    ".T.T.T.T.T.T.T",
+    "2.2.2.2.2.2.2.",
+    ".T.T.T.T.T.T.T",
+    "3.3.3.3.3.3.3."
+  ],
+  [ // 9 heart
+    ".88.88..88.88.",
+    "888888PP888888",
+    "88888888888888",
+    ".888888888888.",
+    "..8888888888..",
+    "...88888888...",
+    "....888888....",
+    ".....8888.....",
+    "......88......"
+  ],
+  [ // 10 lattice
+    "7.7.7.7.7.7.7.",
+    ".T.T.T.T.T.T.T",
+    "7.7.7.7.7.7.7.",
+    ".T.T.T.T.T.T.T",
+    "7.7.7.7.7.7.7.",
+    ".T.T.T.T.T.T.T",
+    "......PP......"
+  ],
+  [ // 11 core
+    "5.5.5.5.5.5.5.",
+    ".666666666666.",
+    "5.5.5.5.5.5.5.",
+    ".666666666666.",
+    "5.5.5.5.5.5.5.",
+    ".....PPPP.....",
+    ".666666666666.",
+    "5.5.5.5.5.5.5."
+  ],
+  [ // 12 final
+    "66666666666666",
+    "XT1111111111TX",
+    "T222222222222T",
+    "2.3.3.3.3.3.3.",
+    ".4.4.4.4.4.4.4",
+    "4.5.5.5.5.5.5.",
+    ".6.6.6.6.6.6.6",
+    "66666PPPP66666",
+    "T777777777777T"
+  ]
+];
+
+// ================= sound (WebAudio, no files) =================
+const SFX = {
+  ctx: null,
+  init() {
+    if (!this.ctx) {
+      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+      catch (e) { this.ctx = null; }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  },
+  tone(freq, dur = 0.08, type = 'square', vol = 0.05, slideTo = null) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(this.ctx.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  },
+  seq(notes, step = 0.09, type = 'triangle', vol = 0.06) {
+    notes.forEach((f, i) => setTimeout(() => this.tone(f, step, type, vol), i * step * 1000));
+  },
+  paddle() { this.tone(300, 0.06, 'square', 0.05); },
+  wall()   { this.tone(220, 0.05, 'square', 0.04); },
+  brick(hp){ this.tone(hp > 1 ? 360 : 520, 0.06, 'square', 0.05); },
+  metal()  { this.tone(140, 0.08, 'sawtooth', 0.04); },
+  power()  { this.seq([660, 880, 1100]); },
+  laser()  { this.tone(900, 0.12, 'sawtooth', 0.03, 200); },
+  lose()   { this.seq([400, 300, 200, 120], 0.11, 'square', 0.05); },
+  clear()  { this.seq([523, 659, 784, 1047], 0.12); }
+};
+
+// ================= state =================
+let mode = 'menu'; // menu | playing | paused | levelup | gameover | win
+let score = 0, lives = 3, level = 1;
+let high = 0;
+try { high = parseInt(localStorage.getItem('dxball2-high') || '0', 10) || 0; } catch (e) {}
+
+let bricks = [], balls = [], powerups = [], lasers = [], particles = [];
+let effects = { wide: 0, narrow: 0, laser: 0, slow: 0, fast: 0, glue: 0 };
+const paddle = { x: W / 2 - PADDLE_W / 2, w: PADDLE_W };
+let destroyedThisLevel = 0;
+let laserCooldown = 0;
+let bannerT = 0, bannerSub = '';
+let popup = null;
+let shake = 0;
+let mouseX = null;
+const keys = {};
+
+// тлеющие угли, поднимающиеся вверх (атмосфера NRfW)
+const embers = [];
+for (let i = 0; i < 55; i++) {
+  embers.push({
+    x: Math.random() * W, y: Math.random() * H,
+    r: Math.random() * 1.8 + 0.6,
+    a: Math.random() * 0.5 + 0.15,
+    vy: -(8 + Math.random() * 22),
+    drift: Math.random() * 2 - 1,
+    phase: Math.random() * Math.PI * 2
+  });
+}
+function updateAmbient(dt, t) {
+  for (const e of embers) {
+    e.y += e.vy * dt;
+    e.x += Math.sin(t / 900 + e.phase) * e.drift * 8 * dt;
+    if (e.y < -4) { e.y = H + 4; e.x = Math.random() * W; }
+    if (e.x < -4) e.x = W + 4;
+    if (e.x > W + 4) e.x = -4;
+  }
+}
+const bgGrad = (() => {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#1c120a');
+  g.addColorStop(0.45, '#100a06');
+  g.addColorStop(1, '#060403');
+  return g;
+})();
+const bgVignette = (() => {
+  const g = ctx.createRadialGradient(W / 2, H * 0.35, 60, W / 2, H * 0.5, H * 0.85);
+  g.addColorStop(0, 'rgba(120,70,20,0.07)');
+  g.addColorStop(0.5, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.55)');
+  return g;
+})();
+
+// ================= helpers =================
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function setTxt(el, txt) {
+  if (el._t !== txt) { el._t = txt; el.textContent = txt; }
+}
+
+function addScore(n) {
+  score += n;
+  if (score > high) {
+    high = score;
+    try { localStorage.setItem('dxball2-high', String(high)); } catch (e) {}
+  }
+}
+
+function ballSpeed() {
+  return Math.min(230 + (level - 1) * 9 + destroyedThisLevel * 1.3, 420);
+}
+
+function paddleWidth() {
+  if (effects.wide > 0) return PADDLE_WIDE;
+  if (effects.narrow > 0) return PADDLE_NARROW;
+  return PADDLE_W;
+}
+
+function clearEffects() {
+  for (const k in effects) effects[k] = 0;
+}
+
+// ================= level / ball setup =================
+function makeBrick(c, r, ch) {
+  return {
+    x: FIELD_X + c * (BRICK_W + BRICK_GAP),
+    y: FIELD_Y + r * (BRICK_H + BRICK_GAP),
+    w: BRICK_W, h: BRICK_H,
+    type: ch,
+    hp: ch === 'T' ? 2 : 1,
+    color: BRICK_COLORS[ch] || '#888',
+    alive: true
+  };
+}
+
+function randomLevel() {
+  const colors = '12345678';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const rows = 5 + Math.min(6, Math.floor(level / 3));
+    const grid = [];
+    for (let r = 0; r < rows; r++) {
+      let row = '';
+      for (let c = 0; c < BRICK_COLS; c++) {
+        const rnd = Math.random();
+        if (rnd < 0.10) row += 'X';
+        else if (rnd < 0.28) row += 'T';
+        else if (rnd < 0.34) row += 'P';
+        else if (rnd < 0.85) row += colors[(Math.random() * colors.length) | 0];
+        else row += '.';
+      }
+      grid.push(row);
+    }
+    const breakable = grid.join('').split('').filter(ch => ch !== '.' && ch !== 'X').length;
+    if (breakable >= 12) return grid;
+  }
+  return LEVELS[0];
+}
+
+function loadLevel(n) {
+  const grid = n <= LEVELS.length ? LEVELS[n - 1] : randomLevel();
+  bricks = [];
+  grid.forEach((row, r) => {
+    for (let c = 0; c < BRICK_COLS; c++) {
+      const ch = row[c];
+      if (!ch || ch === '.') continue;
+      bricks.push(makeBrick(c, r, ch));
+    }
+  });
+  destroyedThisLevel = 0;
+  powerups = [];
+  lasers = [];
+  clearEffects();
+  resetBallOnPaddle();
+}
+
+function resetBallOnPaddle() {
+  balls = [{
+    x: paddle.x + paddle.w / 2, y: PADDLE_Y - BALL_R - 1,
+    dx: 0, dy: 0, speed: ballSpeed(),
+    stuck: true, stuckOffset: 0, trail: []
+  }];
+}
+
+function updateBallSpeeds() {
+  const s = ballSpeed();
+  for (const b of balls) {
+    b.speed = s;
+    if (b.stuck) continue;
+    const m = Math.hypot(b.dx, b.dy) || 1;
+    b.dx = b.dx / m * s;
+    b.dy = b.dy / m * s;
+  }
+}
+
+function launchBalls() {
+  let launched = false;
+  for (const b of balls) {
+    if (!b.stuck) continue;
+    const ang = -Math.PI / 2 + (Math.random() * 0.6 - 0.3);
+    b.dx = Math.cos(ang) * b.speed;
+    b.dy = Math.sin(ang) * b.speed;
+    b.stuck = false;
+    launched = true;
+  }
+  return launched;
+}
+
+function multiball() {
+  if (balls.length >= 12) return;
+  const add = [];
+  for (const b of balls) {
+    const ang = b.stuck ? -Math.PI / 2 + (Math.random() * 0.8 - 0.4) : Math.atan2(b.dy, b.dx);
+    for (const da of [-0.45, 0.45]) {
+      add.push({
+        x: b.x, y: b.y,
+        dx: Math.cos(ang + da) * b.speed,
+        dy: Math.sin(ang + da) * b.speed,
+        speed: b.speed, stuck: false, stuckOffset: 0, trail: []
+      });
+    }
+  }
+  balls.push(...add);
+}
+
+function startGame() {
+  score = 0; lives = 3; level = 1;
+  paddle.w = PADDLE_W;
+  paddle.x = W / 2 - paddle.w / 2;
+  particles = [];
+  shocks = [];
+  lights = [];
+  popup = null;
+  loadLevel(1);
+  mode = 'playing';
+}
+
+function continueEndless() {
+  level++;
+  loadLevel(level);
+  mode = 'playing';
+}
+
+// ================= gameplay =================
+function showPopup(text) { popup = { text, t: 0 }; }
+
+function applyPowerup(kind) {
+  const def = POWERUPS[kind];
+  addScore(50);
+  SFX.power();
+  showPopup(def.desc);
+  if (kind === 'E') {
+    lives = Math.min(lives + 1, 9);
+  } else if (kind === 'M') {
+    multiball();
+  } else {
+    effects[def.time] = def.dur;
+    if (def.time === 'wide') effects.narrow = 0;
+    if (def.time === 'narrow') effects.wide = 0;
+  }
+}
+
+function dropPowerup(br) {
+  const kind = DROP_POOL[(Math.random() * DROP_POOL.length) | 0];
+  powerups.push({ x: br.x + br.w / 2, y: br.y + br.h / 2, kind });
+}
+
+// typed particles: flash / fire / ember / debris / smoke + shockwave rings
+let shocks = [];
+// отбросы огня на окружение (освещение сцены, как от костра)
+let lights = [];
+
+function explodeBrick(br, power) {
+  const cx = br.x + br.w / 2, cy = br.y + br.h / 2;
+  const R = Math.random;
+  // 1) ослепляющая вспышка
+  particles.push({
+    type: 'flash', x: cx, y: cy, vx: 0, vy: 0, grav: 0, drag: 0,
+    t: 0, life: 0.12 + 0.08 * power, size: 10 * power, grow: 230 * power
+  });
+  // 2) огненные языки: взлёт + расширение + затухание + турбулентность
+  const nf = Math.round(18 * power);
+  for (let i = 0; i < nf; i++) {
+    const ang = R() * Math.PI * 2, sp = 45 + R() * 170 * power;
+    particles.push({
+      type: 'fire',
+      x: cx + (R() - 0.5) * br.w * 0.7, y: cy + (R() - 0.5) * br.h,
+      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 85,
+      grav: -60, drag: 0.9, t: 0, life: 0.4 + R() * 0.55,
+      size: 4 + R() * 6 * power, grow: 40 + R() * 50,
+      seed: R() * 10, wob: 25 + R() * 45
+    });
+  }
+  // 2b) огненный шар: ядро взрыва, быстро расползается и гаснет
+  for (let i = 0; i < 4; i++) {
+    const ang = R() * Math.PI * 2, sp = 10 + R() * 40;
+    particles.push({
+      type: 'fire', core: true,
+      x: cx + (R() - 0.5) * br.w * 0.4, y: cy + (R() - 0.5) * br.h * 0.6,
+      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 30,
+      grav: -55, drag: 0.86, t: 0, life: 0.24 + R() * 0.22,
+      size: 9 + R() * 6 * power, grow: 110 + R() * 55,
+      seed: R() * 10, wob: 8 + R() * 14
+    });
+  }
+  // 3) угли-искры: арка с гравитацией и мерцанием
+  const ne = Math.round(9 * power);
+  for (let i = 0; i < ne; i++) {
+    const ang = R() * Math.PI * 2, sp = 60 + R() * 200 * power;
+    particles.push({
+      type: 'ember', x: cx, y: cy,
+      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 90,
+      grav: 540, drag: 0.995, t: 0, life: 0.5 + R() * 0.6,
+      size: 1.1 + R() * 1.6, seed: R() * 10
+    });
+  }
+  // 4) каменные обломки цвета кирпича, вращаются и падают
+  const nd = Math.round(7 * power);
+  for (let i = 0; i < nd; i++) {
+    const ang = R() * Math.PI * 2, sp = 50 + R() * 190 * power;
+    particles.push({
+      type: 'debris', x: cx + (R() - 0.5) * br.w * 0.6, y: cy,
+      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 120,
+      grav: 780, drag: 0.999, t: 0, life: 0.7 + R() * 0.5,
+      size: 2.5 + R() * 3.5, rot: R() * 6, vr: (R() - 0.5) * 16,
+      color: shade(br.color, (R() - 0.55) * 0.5)
+    });
+  }
+  // 5) клубящийся дым
+  const ns = Math.round(4 * power);
+  for (let i = 0; i < ns; i++) {
+    particles.push({
+      type: 'smoke',
+      x: cx + (R() - 0.5) * br.w * 0.6, y: cy + (R() - 0.5) * br.h,
+      vx: (R() - 0.5) * 60, vy: -20 - R() * 45,
+      grav: -14, drag: 0.96, t: 0, life: 1.1 + R() * 0.9,
+      size: 7 + R() * 7, grow: 26 + R() * 26
+    });
+  }
+  // 6) ударная волна — быстрое тонкое кольцо + запоздалое пыльное
+  if (power >= 0.8) {
+    shocks.push({ x: cx, y: cy, t: 0, life: 0.32 + 0.1 * power, maxR: 52 * power + 26, kind: 'wave' });
+    shocks.push({ x: cx, y: cy, t: -0.06, life: 0.55 + 0.15 * power, maxR: 40 * power + 22, kind: 'dust' });
+  }
+  // 7) отброс огня на окружение — сцена на миг вспыхивает тёплым светом
+  lights.push({ x: cx, y: cy, t: 0, life: 0.5 + 0.3 * power, r: 110 * power + 55, seed: R() * 10 });
+  shake = Math.max(shake, 0.18 * power);
+}
+
+function checkLevelClear() {
+  if (bricks.some(b => b.alive && b.type !== 'X')) return;
+  const bonus = 250 + level * 150;
+  addScore(bonus);
+  bannerSub = 'Бонус: +' + bonus + ' очков';
+  SFX.clear();
+  if (level >= LEVELS.length) {
+    mode = 'win';
+  } else {
+    mode = 'levelup';
+    bannerT = 0;
+  }
+}
+
+function hitBrick(br) {
+  if (br.type === 'X') { SFX.metal(); return; }
+  br.hp--;
+  if (br.hp <= 0) {
+    br.alive = false;
+    destroyedThisLevel++;
+    addScore(br.type === 'T' ? 30 : br.type === 'P' ? 25 : 10);
+    updateBallSpeeds();
+    if (br.type === 'P' || Math.random() < DROP_CHANCE) dropPowerup(br);
+    explodeBrick(br, br.type === 'T' ? 1.35 : br.type === 'P' ? 1.2 : 1);
+    SFX.brick(1);
+    checkLevelClear();
+  } else {
+    explodeBrick(br, 0.3);
+    SFX.brick(2);
+  }
+}
+
+function ensureAngle(b) {
+  const m = Math.hypot(b.dx, b.dy) || 1;
+  const minVert = 0.2;
+  if (Math.abs(b.dy) / m < minVert) {
+    const sign = b.dy >= 0 ? 1 : -1;
+    b.dy = sign * m * minVert;
+    const dxMag = Math.sqrt(Math.max(0, m * m - b.dy * b.dy));
+    b.dx = (b.dx >= 0 ? 1 : -1) * dxMag;
+  }
+}
+
+function collideBricks(b) {
+  for (const br of bricks) {
+    if (!br.alive) continue;
+    const cx = Math.max(br.x, Math.min(b.x, br.x + br.w));
+    const cy = Math.max(br.y, Math.min(b.y, br.y + br.h));
+    const dx = b.x - cx, dy = b.y - cy;
+    if (dx * dx + dy * dy > BALL_R * BALL_R) continue;
+    const overlapL = (b.x + BALL_R) - br.x;
+    const overlapR = (br.x + br.w) - (b.x - BALL_R);
+    const overlapT = (b.y + BALL_R) - br.y;
+    const overlapB = (br.y + br.h) - (b.y - BALL_R);
+    const minX = Math.min(overlapL, overlapR);
+    const minY = Math.min(overlapT, overlapB);
+    if (minX < minY) {
+      if (overlapL < overlapR) b.dx = -Math.abs(b.dx); else b.dx = Math.abs(b.dx);
+    } else {
+      if (overlapT < overlapB) b.dy = -Math.abs(b.dy); else b.dy = Math.abs(b.dy);
+    }
+    ensureAngle(b);
+    hitBrick(br);
+    break;
+  }
+}
+
+function loseLife() {
+  lives--;
+  shake = 0.5;
+  SFX.lose();
+  if (lives <= 0) {
+    mode = 'gameover';
+  } else {
+    clearEffects();
+    powerups = [];
+    lasers = [];
+    resetBallOnPaddle();
+  }
+}
+
+function updateEffects(dt) {
+  for (const k in effects) {
+    if (effects[k] > 0) {
+      effects[k] -= dt;
+      if (effects[k] <= 0) {
+        effects[k] = 0;
+        if (k === 'glue') launchBalls();
+      }
+    }
+  }
+  if (effects.laser > 0 && keys['Space'] && laserCooldown <= 0) fireLaser();
+  laserCooldown -= dt;
+}
+
+function updatePaddle(dt) {
+  const targetW = paddleWidth();
+  if (targetW !== paddle.w) {
+    const cx = paddle.x + paddle.w / 2;
+    paddle.w = targetW;
+    paddle.x = cx - targetW / 2;
+  }
+  let dx = 0;
+  if (keys['ArrowLeft'] || keys['KeyA']) dx -= 1;
+  if (keys['ArrowRight'] || keys['KeyD']) dx += 1;
+  if (dx !== 0) {
+    mouseX = null;
+    paddle.x += dx * PADDLE_SPEED * dt;
+  } else if (mouseX !== null) {
+    paddle.x = mouseX - paddle.w / 2;
+  }
+  paddle.x = Math.max(4, Math.min(W - paddle.w - 4, paddle.x));
+}
+
+function updateBalls(dt) {
+  const slowF = effects.slow > 0 ? 0.62 : 1;
+  const fastF = effects.fast > 0 ? 1.38 : 1;
+  for (const b of balls) {
+    if (b.stuck) {
+      b.x = paddle.x + paddle.w / 2 + b.stuckOffset;
+      b.y = PADDLE_Y - BALL_R - 1;
+      continue;
+    }
+    const sp = b.speed * slowF * fastF;
+    const m = Math.hypot(b.dx, b.dy) || 1;
+    b.x += b.dx / m * sp * dt;
+    b.y += b.dy / m * sp * dt;
+    if (b.x < BALL_R) { b.x = BALL_R; b.dx = Math.abs(b.dx); SFX.wall(); }
+    if (b.x > W - BALL_R) { b.x = W - BALL_R; b.dx = -Math.abs(b.dx); SFX.wall(); }
+    if (b.y < BALL_R) { b.y = BALL_R; b.dy = Math.abs(b.dy); SFX.wall(); }
+    // paddle
+    if (b.dy > 0 &&
+        b.y + BALL_R >= PADDLE_Y && b.y <= PADDLE_Y + PADDLE_H &&
+        b.x + BALL_R >= paddle.x && b.x - BALL_R <= paddle.x + paddle.w) {
+      const offset = Math.max(-1, Math.min(1,
+        (b.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2)));
+      const ang = -Math.PI / 2 + offset * 1.05;
+      b.dx = Math.cos(ang) * b.speed;
+      b.dy = Math.sin(ang) * b.speed;
+      b.y = PADDLE_Y - BALL_R - 0.5;
+      SFX.paddle();
+      if (effects.glue > 0) {
+        b.stuck = true;
+        b.stuckOffset = b.x - (paddle.x + paddle.w / 2);
+        b.dx = 0; b.dy = 0;
+      }
+    }
+    collideBricks(b);
+    b.trail.push({ x: b.x, y: b.y });
+    if (b.trail.length > 8) b.trail.shift();
+  }
+  const before = balls.length;
+  balls = balls.filter(b => b.y - BALL_R <= H + 10);
+  if (balls.length === 0 && before > 0) loseLife();
+}
+
+function fireLaser() {
+  lasers.push({ x: paddle.x + 6, y: PADDLE_Y - 4 });
+  lasers.push({ x: paddle.x + paddle.w - 6, y: PADDLE_Y - 4 });
+  laserCooldown = 0.22;
+  SFX.laser();
+}
+
+function updateLasers(dt) {
+  const kept = [];
+  for (const l of lasers) {
+    l.y -= LASER_SPEED * dt;
+    if (l.y < -12) continue;
+    let hit = false;
+    for (const br of bricks) {
+      if (!br.alive) continue;
+      if (l.x >= br.x && l.x <= br.x + br.w && l.y >= br.y && l.y <= br.y + br.h) {
+        hitBrick(br);
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) kept.push(l);
+  }
+  lasers = kept;
+}
+
+function updatePowerups(dt) {
+  const kept = [];
+  for (const p of powerups) {
+    p.y += POWERUP_FALL * dt;
+    if (p.y + 9 >= PADDLE_Y && p.y - 9 <= PADDLE_Y + PADDLE_H &&
+        p.x + 15 >= paddle.x && p.x - 15 <= paddle.x + paddle.w) {
+      applyPowerup(p.kind);
+      continue;
+    }
+    if (p.y > H + 20) continue;
+    kept.push(p);
+  }
+  powerups = kept;
+}
+
+function updateParticles(dt) {
+  const kept = [];
+  for (const p of particles) {
+    p.t += dt;
+    if (p.t >= p.life) continue;
+    if (p.drag) {
+      const d = Math.pow(p.drag, dt * 60);
+      p.vx *= d; p.vy *= d;
+    }
+    p.vy += p.grav * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    // турбулентность: языки пламени колеблются вбок, ядро — почти нет
+    if (p.type === 'fire' && p.wob) p.x += Math.sin(p.t * 13 + p.seed) * p.wob * dt;
+    if (p.grow) p.size += p.grow * dt;
+    if (p.vr) p.rot += p.vr * dt;
+    kept.push(p);
+  }
+  particles = kept;
+  const sk = [];
+  for (const s of shocks) {
+    s.t += dt;
+    if (s.t < s.life) sk.push(s);
+  }
+  shocks = sk;
+  const lk = [];
+  for (const l of lights) {
+    l.t += dt;
+    if (l.t < l.life) lk.push(l);
+  }
+  lights = lk;
+}
+
+function update(dt) {
+  updateEffects(dt);
+  updatePaddle(dt);
+  updateBalls(dt);
+  updatePowerups(dt);
+  updateLasers(dt);
+  updateParticles(dt);
+  if (popup) {
+    popup.t += dt;
+    if (popup.t > 1.4) popup = null;
+  }
+}
+
+// ================= input =================
+function handlePress(code) {
+  if (code === 'KeyP' || code === 'Escape') {
+    if (mode === 'playing') mode = 'paused';
+    else if (mode === 'paused') mode = 'playing';
+    return;
+  }
+  if (code === 'Enter' || code === 'NumpadEnter') {
+    if (mode === 'menu' || mode === 'gameover') startGame();
+    else if (mode === 'win') continueEndless();
+    else if (mode === 'paused') mode = 'playing';
+    return;
+  }
+  if (code === 'KeyR') {
+    if (mode === 'gameover' || mode === 'win') startGame();
+    return;
+  }
+  if (code === 'Space' || code === 'ArrowUp' || code === 'KeyW') {
+    if (mode === 'menu' || mode === 'gameover') { startGame(); return; }
+    if (mode === 'win') { continueEndless(); return; }
+    if (mode === 'playing') {
+      if (!launchBalls() && effects.laser > 0 && laserCooldown <= 0) fireLaser();
+    }
+  }
+}
+
+function clickAction() {
+  if (mode === 'menu' || mode === 'gameover') startGame();
+  else if (mode === 'win') continueEndless();
+  else if (mode === 'playing') {
+    if (!launchBalls() && effects.laser > 0 && laserCooldown <= 0) fireLaser();
+  }
+}
+
+window.addEventListener('keydown', e => {
+  if (['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  SFX.init();
+  if (!e.repeat) handlePress(e.code);
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('blur', () => { if (mode === 'playing') mode = 'paused'; });
+
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  mouseX = (e.clientX - r.left) * (W / r.width);
+});
+canvas.addEventListener('mousedown', () => { SFX.init(); clickAction(); });
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  SFX.init();
+  const r = canvas.getBoundingClientRect();
+  if (e.touches[0]) mouseX = (e.touches[0].clientX - r.left) * (W / r.width);
+  clickAction();
+}, { passive: false });
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect();
+  if (e.touches[0]) mouseX = (e.touches[0].clientX - r.left) * (W / r.width);
+}, { passive: false });
+
+// ================= rendering =================
+function drawBrick(br) {
+  ctx.drawImage(brickTexture(br), br.x, br.y);
+}
+
+function drawPaddle() {
+  const y = PADDLE_Y;
+  const x = paddle.x, w = paddle.w, h = PADDLE_H;
+  // стальной клинок с латунной каймой
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  if (effects.laser > 0) {
+    g.addColorStop(0, '#8a3a20');
+    g.addColorStop(0.5, '#5e2413');
+    g.addColorStop(1, '#2a0f06');
+  } else if (effects.glue > 0) {
+    g.addColorStop(0, '#4a3a5e');
+    g.addColorStop(0.5, '#33254a');
+    g.addColorStop(1, '#170f28');
+  } else {
+    g.addColorStop(0, '#6e6558');
+    g.addColorStop(0.5, '#453e34');
+    g.addColorStop(1, '#1c1712');
+  }
+  ctx.fillStyle = g;
+  roundRect(x, y, w, h, 4);
+  ctx.fill();
+  // латунная кайма
+  ctx.strokeStyle = effects.laser > 0 ? 'rgba(255,120,50,0.8)'
+    : effects.glue > 0 ? 'rgba(170,120,255,0.7)'
+    : 'rgba(200,160,70,0.75)';
+  ctx.lineWidth = 1.5;
+  roundRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 3.5);
+  ctx.stroke();
+  // светящаяся кромка режущей грани
+  ctx.fillStyle = effects.laser > 0 ? 'rgba(255,150,80,0.9)'
+    : effects.glue > 0 ? 'rgba(190,140,255,0.8)'
+    : 'rgba(235,205,140,0.55)';
+  ctx.fillRect(x + 3, y + 1.5, w - 6, 1.5);
+  // заклёпки
+  ctx.fillStyle = 'rgba(210,180,110,0.5)';
+  for (let rx = x + 8; rx < x + w - 6; rx += 16) {
+    ctx.beginPath();
+    ctx.arc(rx, y + h / 2 + 1, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // свечение под лазером
+  if (effects.laser > 0) {
+    ctx.save();
+    ctx.shadowColor = '#ff6a2a';
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = 'rgba(255,110,40,0.5)';
+    ctx.lineWidth = 1;
+    roundRect(x, y, w, h, 4);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawBall(b) {
+  // шлейф: аддитивное тлеющее свечение вдоль траектории
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < b.trail.length; i++) {
+    const t = b.trail[i];
+    const k = (i + 1) / b.trail.length;
+    ctx.globalAlpha = k * k * 0.28;
+    const r = BALL_R * (0.8 + k * 1.4);
+    ctx.drawImage(SPR.orange, t.x - r, t.y - r, r * 2, r * 2);
+  }
+  ctx.globalAlpha = 0.5;
+  const gr = BALL_R * 3.2;
+  ctx.drawImage(SPR.yellow, b.x - gr, b.y - gr, gr * 2, gr * 2);
+  ctx.restore();
+  // расплавленный снаряд
+  ctx.save();
+  ctx.shadowColor = '#ff9d3c';
+  ctx.shadowBlur = 12;
+  const g = ctx.createRadialGradient(b.x - 1.5, b.y - 1.5, 0.5, b.x, b.y, BALL_R);
+  g.addColorStop(0, '#fff6d8');
+  g.addColorStop(0.45, '#ffc46a');
+  g.addColorStop(1, '#c25a15');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, BALL_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawPowerup(p) {
+  const def = POWERUPS[p.kind];
+  const w = 32, h = 18;
+  const x = p.x - w / 2, y = p.y - h / 2;
+  // свиток пергамента с сургучной печатью
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, '#3a2c18');
+  g.addColorStop(0.5, '#241a0e');
+  g.addColorStop(1, '#150e06');
+  ctx.fillStyle = g;
+  roundRect(x, y, w, h, 9);
+  ctx.fill();
+  ctx.save();
+  ctx.shadowColor = def.color;
+  ctx.shadowBlur = 7;
+  ctx.strokeStyle = def.color;
+  ctx.lineWidth = 1.4;
+  roundRect(x + 0.7, y + 0.7, w - 1.4, h - 1.4, 8.5);
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = def.color;
+  ctx.font = 'bold 12px ' + FONT_GOTHIC;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(def.label, p.x, p.y + 1);
+}
+
+function drawLasers() {
+  ctx.save();
+  ctx.shadowColor = '#ff6a2a';
+  ctx.shadowBlur = 9;
+  ctx.fillStyle = '#ffb066';
+  for (const l of lasers) ctx.fillRect(l.x - 1.5, l.y - 10, 3, 12);
+  ctx.restore();
+}
+
+function drawParticles() {
+  // 0) отброс огня: сцена вспыхивает тёплым светом с мерцанием, как костёр
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const l of lights) {
+    const k = l.t / l.life;
+    // быстрый выход на пик + плавное затухание + огненное мерцание
+    const env = Math.min(1, k * 7) * Math.pow(1 - k, 1.4);
+    const fl = 0.85 + 0.15 * Math.sin(l.t * 38 + l.seed) * Math.sin(l.t * 21 + l.seed * 3.1);
+    ctx.globalAlpha = env * fl;
+    const s = l.r * 2 * (0.9 + 0.1 * k);
+    ctx.drawImage(SPR.light, l.x - s / 2, l.y - s / 2, s, s);
+  }
+  ctx.restore();
+  // 1) дым — обычное смешивание, тёмные мягкие облака
+  for (const p of particles) {
+    if (p.type !== 'smoke') continue;
+    const k = p.t / p.life;
+    ctx.globalAlpha = (1 - k) * 0.9;
+    ctx.drawImage(SPR.smoke, p.x - p.size, p.y - p.size, p.size * 2, p.size * 2);
+  }
+  ctx.globalAlpha = 1;
+  // 2) пламя, вспышки, угли и ударные волны — аддитивное свечение
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of particles) {
+    const k = p.t / p.life;
+    if (p.type === 'flash') {
+      ctx.globalAlpha = 1 - k;
+      ctx.drawImage(SPR.white, p.x - p.size, p.y - p.size, p.size * 2, p.size * 2);
+    } else if (p.type === 'fire') {
+      const k = p.t / p.life;
+      // мерцание пламени — быстрый двойной шум по фазе частицы
+      const fl = 0.78 + 0.22 * Math.sin(p.t * 31 + p.seed) * Math.sin(p.t * 17 + p.seed * 2.3);
+      // рваная кромка: размер «дышит» с собственным шумом частицы
+      const nz = 0.88 + 0.24 * Math.sin(p.t * 23 + p.seed * 1.7);
+      // слой 1: тёмно-красное внешнее гало — самая холодная кромка пламени
+      ctx.globalAlpha = Math.pow(1 - k, 1.1) * 0.5 * fl;
+      const s1 = p.size * 2.9 * nz;
+      ctx.drawImage(SPR.deepred, p.x - s1 / 2, p.y - s1 / 2, s1, s1);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.scale(p.core ? 1 : 0.72, p.core ? 1 : 1.5);
+      // слой 2: оранжевое тело языка пламени (рафта сдвинута в hotter-сторону)
+      ctx.globalAlpha = Math.pow(1 - k, 0.9) * fl;
+      const s2 = p.size * 2 * nz;
+      ctx.drawImage(fireSprite(Math.min(1, k + 0.15)), -s2 / 2, -s2 / 2, s2, s2);
+      // слой 3: белое горячее ядро — только у молодых частиц, как у костра
+      if (k < 0.55) {
+        ctx.globalAlpha = (1 - k / 0.55) * 0.85 * fl;
+        const s3 = p.size * (p.core ? 1.15 : 0.85) * nz;
+        ctx.drawImage(SPR.white, -s3 / 2, -s3 / 2, s3, s3);
+      }
+      ctx.restore();
+    } else if (p.type === 'ember') {
+      const fl = 0.65 + 0.35 * Math.sin(p.t * 42 + p.seed);
+      ctx.globalAlpha = Math.pow(1 - k, 1.4) * fl;
+      const s = p.size * 6;
+      ctx.drawImage(SPR.ember, p.x - s / 2, p.y - s / 2, s, s);
+    }
+  }
+  for (const s of shocks) {
+    if (s.t < 0) continue;
+    const k = s.t / s.life;
+    if (s.kind === 'dust') {
+      // пыльное кольцо: медленнее, тусклое, шире — сгоняет пыль со взрыва
+      const r = s.maxR * (1 - Math.pow(1 - k, 1.8));
+      ctx.globalAlpha = 0.3 * (1 - k);
+      ctx.strokeStyle = '#c9a06a';
+      ctx.lineWidth = 6 * (1 - k) + 1.5;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // фронт ударной волны: резкое расширение с замедлением, яркое тонкое кольцо
+      const r = s.maxR * (1 - Math.pow(1 - k, 3.2));
+      const fade = Math.pow(1 - k, 1.25);
+      ctx.globalAlpha = 0.95 * fade;
+      ctx.strokeStyle = '#fff6da';
+      ctx.lineWidth = 3 * fade + 0.5;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      // мягкое оранжевое свечение позади фронта
+      ctx.globalAlpha = 0.4 * fade;
+      ctx.strokeStyle = '#ff8c3a';
+      ctx.lineWidth = 9 * fade + 1;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r * 0.93, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  // 3) каменные обломки — поверх, обычное смешивание
+  for (const p of particles) {
+    if (p.type !== 'debris') continue;
+    const k = p.t / p.life;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.globalAlpha = 1 - k * k;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(-p.size / 2, -p.size * 0.35, p.size, p.size * 0.7);
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawEffects() {
+  let x = 12;
+  const y = 12;
+  ctx.textBaseline = 'middle';
+  for (const k in TIME_FX) {
+    if (!(effects[k] > 0)) continue;
+    const fx = TIME_FX[k];
+    const cw = 54;
+    ctx.fillStyle = 'rgba(16,10,6,0.85)';
+    roundRect(x, y, cw, 20, 5);
+    ctx.fill();
+    ctx.strokeStyle = fx.color;
+    ctx.lineWidth = 1.5;
+    roundRect(x, y, cw, 20, 5);
+    ctx.stroke();
+    ctx.font = 'bold 12px ' + FONT_GOTHIC;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = fx.color;
+    ctx.fillText(fx.label, x + 6, y + 11);
+    ctx.fillStyle = '#d8c9a8';
+    ctx.fillText(Math.ceil(effects[k]) + 'с', x + 21, y + 11);
+    x += cw + 8;
+  }
+  ctx.lineWidth = 1;
+}
+
+function drawPopup() {
+  const a = Math.max(0, 1 - popup.t / 1.4);
+  ctx.fillStyle = 'rgba(232,196,106,' + a.toFixed(3) + ')';
+  ctx.font = 'bold 17px ' + FONT_GOTHIC;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(popup.text, W / 2, PADDLE_Y - 46 - popup.t * 24);
+}
+
+function drawLaunchHint() {
+  if (!balls.some(b => b.stuck)) return;
+  const a = 0.45 + 0.3 * Math.sin(performance.now() / 250);
+  ctx.fillStyle = 'rgba(216,201,168,' + a.toFixed(3) + ')';
+  ctx.font = '13px ' + FONT_GOTHIC;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('ПРОБЕЛ / КЛИК — пуск мяча', W / 2, PADDLE_Y - 24);
+}
+
+function overlay(alpha, r, g, b) {
+  ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawMenu() {
+  overlay(0.86, 6, 4, 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = '#c2401e';
+  ctx.shadowBlur = 26;
+  ctx.fillStyle = '#d9a441';
+  ctx.font = '700 58px ' + FONT_GOTHIC;
+  ctx.fillText('DX-BALL 2', W / 2, 108);
+  ctx.restore();
+  ctx.fillStyle = '#8a7a58';
+  ctx.font = '16px ' + FONT_GOTHIC;
+  ctx.fillText('No Rest for the Wicked — классический Breakout в мрачном фэнтези', W / 2, 152);
+
+  ctx.fillStyle = '#d8c9a8';
+  ctx.font = '15px ' + FONT_GOTHIC;
+  const lines = [
+    '← → / A D / мышь — движение ракетки',
+    'Пробел / клик — пуск мяча, стрельба лазером',
+    'P — пауза'
+  ];
+  lines.forEach((s, i) => ctx.fillText(s, W / 2, 200 + i * 26));
+
+  ctx.fillStyle = '#c9a24a';
+  ctx.font = '700 16px ' + FONT_GOTHIC;
+  ctx.fillText('⸻ БОНУСЫ ⸻', W / 2, 296);
+  const names = { W: 'широкая', M: 'мультибол', L: 'лазер', S: 'медленный', C: 'клей', E: '+жизнь', N: 'узкая', F: 'быстрый' };
+  const kinds = ['W', 'M', 'L', 'S', 'C', 'E', 'N', 'F'];
+  kinds.forEach((k, i) => {
+    const col = i % 4, row = (i / 4) | 0;
+    const x = 26 + col * 156;
+    const y = 326 + row * 30;
+    const def = POWERUPS[k];
+    ctx.fillStyle = 'rgba(20,13,7,0.9)';
+    roundRect(x, y - 9, 28, 18, 9);
+    ctx.fill();
+    ctx.strokeStyle = def.color;
+    ctx.lineWidth = 1.2;
+    roundRect(x, y - 9, 28, 18, 9);
+    ctx.stroke();
+    ctx.fillStyle = def.color;
+    ctx.font = 'bold 12px ' + FONT_GOTHIC;
+    ctx.textAlign = 'center';
+    ctx.fillText(def.label, x + 14, y + 1);
+    ctx.fillStyle = '#a89878';
+    ctx.font = '14px ' + FONT_GOTHIC;
+    ctx.textAlign = 'left';
+    ctx.fillText(names[k], x + 34, y + 1);
+  });
+
+  const a = 0.6 + 0.4 * Math.sin(performance.now() / 300);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(217,164,65,' + a.toFixed(3) + ')';
+  ctx.font = '700 19px ' + FONT_GOTHIC;
+  ctx.fillText('Нажмите Enter или кликните, чтобы играть', W / 2, H - 46);
+}
+
+function drawPause() {
+  overlay(0.72, 6, 4, 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = '#c9a24a';
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = '#d9a441';
+  ctx.font = '700 44px ' + FONT_GOTHIC;
+  ctx.fillText('ПАУЗА', W / 2, H / 2 - 16);
+  ctx.restore();
+  ctx.fillStyle = '#a89878';
+  ctx.font = '16px ' + FONT_GOTHIC;
+  ctx.fillText('Нажмите P или Enter, чтобы продолжить', W / 2, H / 2 + 28);
+}
+
+function drawBanner() {
+  overlay(0.62, 6, 4, 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = '#c9a24a';
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = '#e8c96a';
+  ctx.font = '700 38px ' + FONT_GOTHIC;
+  ctx.fillText('УРОВЕНЬ ' + level + ' ПРОЙДЕН!', W / 2, H / 2 - 20);
+  ctx.restore();
+  ctx.fillStyle = '#d8c9a8';
+  ctx.font = '20px ' + FONT_GOTHIC;
+  ctx.fillText(bannerSub, W / 2, H / 2 + 24);
+}
+
+function drawGameOver() {
+  overlay(0.84, 14, 3, 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = '#8a1410';
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = '#b3261e';
+  ctx.font = '700 46px ' + FONT_GOTHIC;
+  ctx.fillText('ВЫ ПАЛИ В БОЮ', W / 2, H / 2 - 60);
+  ctx.restore();
+  ctx.fillStyle = '#d8c9a8';
+  ctx.font = '20px ' + FONT_GOTHIC;
+  ctx.fillText('Очки: ' + score, W / 2, H / 2);
+  ctx.fillText('Рекорд: ' + high, W / 2, H / 2 + 30);
+  ctx.fillStyle = '#c9a24a';
+  ctx.font = '16px ' + FONT_GOTHIC;
+  ctx.fillText('Enter — начать заново', W / 2, H / 2 + 80);
+}
+
+function drawWin() {
+  overlay(0.84, 10, 7, 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = '#ffd54f';
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = '#e8c96a';
+  ctx.font = '700 48px ' + FONT_GOTHIC;
+  ctx.fillText('ПОБЕДА!', W / 2, H / 2 - 80);
+  ctx.restore();
+  ctx.fillStyle = '#d8c9a8';
+  ctx.font = '18px ' + FONT_GOTHIC;
+  ctx.fillText('Все ' + LEVELS.length + ' уровней пройдены!', W / 2, H / 2 - 20);
+  ctx.fillText('Очки: ' + score + ' · Рекорд: ' + high, W / 2, H / 2 + 10);
+  ctx.fillStyle = '#c9a24a';
+  ctx.font = '16px ' + FONT_GOTHIC;
+  ctx.fillText('Enter — бесконечный режим · R — заново', W / 2, H / 2 + 70);
+}
+
+function updateHud() {
+  setTxt(hudScore, 'ОЧКИ: ' + score);
+  setTxt(hudHigh, 'РЕКОРД: ' + high);
+  setTxt(hudLevel, 'УРОВЕНЬ: ' + level);
+  setTxt(hudLives, 'ЖИЗНИ: ' + (lives > 0 ? '●'.repeat(lives) : '—'));
+}
+
+function render() {
+  ctx.save();
+  if (shake > 0) {
+    ctx.translate((Math.random() - 0.5) * 10 * shake, (Math.random() - 0.5) * 10 * shake);
+  }
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(-10, -10, W + 20, H + 20);
+  // тлеющие угли
+  const t = performance.now();
+  for (const e of embers) {
+    const fl = 0.6 + 0.4 * Math.sin(t / 180 + e.phase * 3);
+    ctx.fillStyle = 'rgba(255,120,35,' + (e.a * fl).toFixed(3) + ')';
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = bgVignette;
+  ctx.fillRect(0, 0, W, H);
+  for (const br of bricks) if (br.alive) drawBrick(br);
+  drawLasers();
+  for (const p of powerups) drawPowerup(p);
+  drawPaddle();
+  for (const b of balls) drawBall(b);
+  drawParticles();
+  drawEffects();
+  if (popup) drawPopup();
+  if (mode === 'playing') drawLaunchHint();
+  ctx.restore();
+
+  if (mode === 'menu') drawMenu();
+  else if (mode === 'paused') drawPause();
+  else if (mode === 'levelup') drawBanner();
+  else if (mode === 'gameover') drawGameOver();
+  else if (mode === 'win') drawWin();
+  updateHud();
+}
+
+// ================= main loop =================
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.035);
+  last = now;
+  updateAmbient(dt, now);
+  if (mode === 'playing') {
+    update(dt);
+  } else if (mode === 'levelup') {
+    bannerT += dt;
+    updateParticles(dt);
+    if (bannerT > 2.2) {
+      level++;
+      loadLevel(level);
+      mode = 'playing';
+    }
+  }
+  if (shake > 0) shake = Math.max(0, shake - dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+// start: level 1 layout as menu backdrop
+loadLevel(1);
+mode = 'menu';
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
