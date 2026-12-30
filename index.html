@@ -665,13 +665,13 @@ let lights = [];
 function explodeBrick(br, power) {
   const cx = br.x + br.w / 2, cy = br.y + br.h / 2;
   const R = Math.random;
-  // 1) ослепляющая вспышка
+  // 1) ослепляющая вспышка (умеренная: игра должна оставаться видимой)
   particles.push({
     type: 'flash', x: cx, y: cy, vx: 0, vy: 0, grav: 0, drag: 0,
-    t: 0, life: 0.12 + 0.08 * power, size: 10 * power, grow: 230 * power
+    t: 0, life: 0.12 + 0.08 * power, size: 7 * power, grow: 150 * power
   });
   // 2) огненные языки: взлёт + расширение + затухание + турбулентность
-  const nf = Math.round(18 * power);
+  const nf = Math.round(14 * power);
   for (let i = 0; i < nf; i++) {
     const ang = R() * Math.PI * 2, sp = 45 + R() * 170 * power;
     particles.push({
@@ -691,7 +691,7 @@ function explodeBrick(br, power) {
       x: cx + (R() - 0.5) * br.w * 0.4, y: cy + (R() - 0.5) * br.h * 0.6,
       vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 30,
       grav: -55, drag: 0.86, t: 0, life: 0.24 + R() * 0.22,
-      size: 9 + R() * 6 * power, grow: 110 + R() * 55,
+      size: 8 + R() * 5 * power, grow: 80 + R() * 40,
       seed: R() * 10, wob: 8 + R() * 14
     });
   }
@@ -1212,7 +1212,7 @@ function initGL() {
     ' vec2 r=vec2(fbm(fuv*13.+q*1.8+vec2(1.5,-t*2.2)),fbm(fuv*13.+q*1.8+vec2(8.3,-t*1.9)));',
     ' vec2 duv=fuv+(q-.5)*.06+(r-.5)*.04;',
     ' float n=fbm(duv*22.+vec2(0.,-t*3.0));',
-    ' float h=heat*(.3+1.45*n)+flash*(.8+.6*n);',
+    ' float h=heat*(.3+1.45*n)+flash*(.45+.35*n);',
     ' float fi=smoothstep(.10,.7,h);',
     ' // дым: медленный крупнозернистый шум — глушит пламя и слегка светит изнутри',
     ' float sn=fbm(fuv*8.+vec2(3.1,-t*.4)+q*.8);',
@@ -1270,15 +1270,15 @@ function buildField() {
   for (const p of particles) {
     const k = p.t / p.life;
     if (p.type === 'fire') {
-      fctx.globalAlpha = Math.pow(1 - k, 2.0) * 0.38;
+      fctx.globalAlpha = Math.pow(1 - k, 2.0) * 0.3;
       const s = p.size * 2.0;
       fctx.drawImage(FIELD_SPR.heat, p.x - s, p.y - s, s * 2, s * 2);
     } else if (p.type === 'flash') {
-      fctx.globalAlpha = (1 - k) * 0.45;
+      fctx.globalAlpha = (1 - k) * 0.22;
       const s = p.size * 2.2;
       fctx.drawImage(FIELD_SPR.flash, p.x - s, p.y - s, s * 2, s * 2);
     } else if (p.type === 'ember') {
-      fctx.globalAlpha = Math.pow(1 - k, 1.8) * 0.4;
+      fctx.globalAlpha = Math.pow(1 - k, 1.8) * 0.32;
       const s = p.size * 2;
       fctx.drawImage(FIELD_SPR.heat, p.x - s, p.y - s, s * 2, s * 2);
     } else if (p.type === 'smoke') {
@@ -1313,7 +1313,7 @@ function drawParticles() {
     // быстрый выход на пик + плавное затухание + огненное мерцание
     const env = Math.min(1, k * 7) * Math.pow(1 - k, 1.4);
     const fl = 0.85 + 0.15 * Math.sin(l.t * 38 + l.seed) * Math.sin(l.t * 21 + l.seed * 3.1);
-    ctx.globalAlpha = env * fl;
+    ctx.globalAlpha = env * fl * 0.65;
     const s = l.r * 2 * (0.9 + 0.1 * k);
     ctx.drawImage(SPR.light, l.x - s / 2, l.y - s / 2, s, s);
   }
@@ -1341,7 +1341,7 @@ function drawParticles() {
     for (const p of particles) {
       const k = p.t / p.life;
       if (p.type === 'flash') {
-        ctx.globalAlpha = 1 - k;
+        ctx.globalAlpha = (1 - k) * 0.6;
         ctx.drawImage(SPR.white, p.x - p.size, p.y - p.size, p.size * 2, p.size * 2);
       } else if (p.type === 'fire') {
         // мерцание пламени — быстрый двойной шум по фазе частицы
@@ -1384,7 +1384,7 @@ function drawParticles() {
     if (s.kind === 'dust') {
       // пыльное кольцо: медленнее, тусклое, шире — сгоняет пыль со взрыва
       const r = s.maxR * (1 - Math.pow(1 - k, 1.8));
-      ctx.globalAlpha = 0.3 * (1 - k);
+      ctx.globalAlpha = 0.22 * (1 - k);
       ctx.strokeStyle = '#c9a06a';
       ctx.lineWidth = 6 * (1 - k) + 1.5;
       ctx.beginPath();
@@ -1394,14 +1394,14 @@ function drawParticles() {
       // фронт ударной волны: резкое расширение с замедлением, яркое тонкое кольцо
       const r = s.maxR * (1 - Math.pow(1 - k, 3.2));
       const fade = Math.pow(1 - k, 1.25);
-      ctx.globalAlpha = 0.95 * fade;
+      ctx.globalAlpha = 0.7 * fade;
       ctx.strokeStyle = '#fff6da';
       ctx.lineWidth = 3 * fade + 0.5;
       ctx.beginPath();
       ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
       ctx.stroke();
       // мягкое оранжевое свечение позади фронта
-      ctx.globalAlpha = 0.4 * fade;
+      ctx.globalAlpha = 0.28 * fade;
       ctx.strokeStyle = '#ff8c3a';
       ctx.lineWidth = 9 * fade + 1;
       ctx.beginPath();
