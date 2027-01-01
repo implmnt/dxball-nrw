@@ -247,7 +247,7 @@ const SPR = {
   // отброс огня на окружение — очень мягкое затухание, как у костра в NRW
   light:  makeGlowSprite([[0, 'rgba(255,175,85,0.5)'], [0.35, 'rgba(235,115,40,0.24)'], [0.7, 'rgba(160,50,15,0.07)'], [1, 'rgba(80,20,5,0)']]),
   ember:  makeGlowSprite([[0, 'rgba(255,245,210,1)'], [0.2, 'rgba(255,190,90,0.9)'], [0.55, 'rgba(255,110,30,0.35)'], [1, 'rgba(200,60,10,0)']]),
-  smoke:  makeGlowSprite([[0, 'rgba(82,72,62,0.5)'], [0.45, 'rgba(52,45,38,0.32)'], [0.8, 'rgba(34,28,22,0.1)'], [1, 'rgba(20,16,12,0)']])
+  smoke:  makeGlowSprite([[0, 'rgba(58,50,44,0.55)'], [0.45, 'rgba(36,30,26,0.36)'], [0.8, 'rgba(22,18,15,0.12)'], [1, 'rgba(12,10,8,0)']])
 };
 // стадия пламени: белое ядро → жёлтый → оранжевый → тлеющий красный
 function fireSprite(k) {
@@ -658,7 +658,6 @@ function startGame() {
   paddle.w = PADDLE_W;
   paddle.x = W / 2 - paddle.w / 2;
   particles = [];
-  shocks = [];
   lights = [];
   popup = null;
   loadLevel(1);
@@ -695,30 +694,29 @@ function dropPowerup(br) {
   powerups.push({ x: br.x + br.w / 2, y: br.y + br.h / 2, kind });
 }
 
-// typed particles: flash / fire / ember / debris / smoke + shockwave rings
-let shocks = [];
-// отбросы огня на окружение (освещение сцены, как от костра)
+// typed particles: flash / fire / ember / smoke
 let lights = [];
 
 function explodeBrick(br, power) {
   const cx = br.x + br.w / 2, cy = br.y + br.h / 2;
   const R = Math.random;
-  // 1) ослепляющая вспышка (умеренная: игра должна оставаться видимой)
+  // 1) короткая вспышка жара (умеренная: игра должна оставаться видимой)
   particles.push({
     type: 'flash', x: cx, y: cy, vx: 0, vy: 0, grav: 0, drag: 0,
-    t: 0, life: 0.12 + 0.08 * power, size: 7 * power, grow: 150 * power
+    t: 0, life: 0.09 + 0.06 * power, size: 6 * power, grow: 130 * power
   });
-  // 2) огненные языки: взлёт + расширение + затухание + турбулентность
-  const nf = Math.round(14 * power);
+  // 2) огненные языки: густой сгусток пламени — взлёт + расширение +
+  //    затухание + турбулентность; живут дольше, как настоящее горение
+  const nf = Math.round(18 * power);
   for (let i = 0; i < nf; i++) {
-    const ang = R() * Math.PI * 2, sp = 45 + R() * 170 * power;
+    const ang = R() * Math.PI * 2, sp = 30 + R() * 120 * power;
     particles.push({
       type: 'fire',
       x: cx + (R() - 0.5) * br.w * 0.7, y: cy + (R() - 0.5) * br.h,
-      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 85,
-      grav: -60, drag: 0.9, t: 0, life: 0.4 + R() * 0.55,
-      size: 4 + R() * 6 * power, grow: 40 + R() * 50,
-      seed: R() * 10, wob: 25 + R() * 45
+      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 95,
+      grav: -70, drag: 0.9, t: 0, life: 0.5 + R() * 0.6,
+      size: 5 + R() * 7 * power, grow: 46 + R() * 55,
+      seed: R() * 10, wob: 20 + R() * 40
     });
   }
   // 2b) огненный шар: ядро взрыва, быстро расползается и гаснет
@@ -733,48 +731,32 @@ function explodeBrick(br, power) {
       seed: R() * 10, wob: 8 + R() * 14
     });
   }
-  // 3) угли-искры: арка с гравитацией и мерцанием
-  const ne = Math.round(9 * power);
+  // 3) угли-искры: фонтан с гравитацией, мерцанием и длинным тлением
+  const ne = Math.round(14 * power);
   for (let i = 0; i < ne; i++) {
-    const ang = R() * Math.PI * 2, sp = 60 + R() * 200 * power;
+    const ang = R() * Math.PI * 2, sp = 50 + R() * 180 * power;
     particles.push({
       type: 'ember', x: cx, y: cy,
-      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 90,
-      grav: 540, drag: 0.995, t: 0, life: 0.5 + R() * 0.6,
+      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 100,
+      grav: 330, drag: 0.992, t: 0, life: 0.7 + R() * 0.8,
       size: 1.1 + R() * 1.6, seed: R() * 10
     });
   }
-  // 4) каменные обломки цвета кирпича, вращаются и падают
-  const nd = Math.round(7 * power);
-  for (let i = 0; i < nd; i++) {
-    const ang = R() * Math.PI * 2, sp = 50 + R() * 190 * power;
-    particles.push({
-      type: 'debris', x: cx + (R() - 0.5) * br.w * 0.6, y: cy,
-      vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 120,
-      grav: 780, drag: 0.999, t: 0, life: 0.7 + R() * 0.5,
-      size: 2.5 + R() * 3.5, rot: R() * 6, vr: (R() - 0.5) * 16,
-      color: shade(br.color, (R() - 0.55) * 0.5)
-    });
-  }
-  // 5) клубящийся дым
-  const ns = Math.round(4 * power);
+  // 4) тёмная гарь: тяжёлые почти чёрные клубы, медленный подъём
+  const ns = Math.round(5 * power);
   for (let i = 0; i < ns; i++) {
     particles.push({
       type: 'smoke',
       x: cx + (R() - 0.5) * br.w * 0.6, y: cy + (R() - 0.5) * br.h,
-      vx: (R() - 0.5) * 60, vy: -20 - R() * 45,
-      grav: -14, drag: 0.96, t: 0, life: 1.1 + R() * 0.9,
-      size: 7 + R() * 7, grow: 26 + R() * 26
+      vx: (R() - 0.5) * 46, vy: -16 - R() * 38,
+      grav: -10, drag: 0.965, t: 0, life: 1.3 + R() * 1.0,
+      size: 8 + R() * 8, grow: 22 + R() * 22,
+      seed: R() * 10
     });
   }
-  // 6) ударная волна — быстрое тонкое кольцо + запоздалое пыльное
-  if (power >= 0.8) {
-    shocks.push({ x: cx, y: cy, t: 0, life: 0.32 + 0.1 * power, maxR: 52 * power + 26, kind: 'wave' });
-    shocks.push({ x: cx, y: cy, t: -0.06, life: 0.55 + 0.15 * power, maxR: 40 * power + 22, kind: 'dust' });
-  }
-  // 7) отброс огня на окружение — сцена на миг вспыхивает тёплым светом
-  lights.push({ x: cx, y: cy, t: 0, life: 0.5 + 0.3 * power, r: 110 * power + 55, seed: R() * 10 });
-  shake = Math.max(shake, 0.18 * power);
+  // 5) отброс огня на окружение — сцена на миг вспыхивает тёплым светом
+  lights.push({ x: cx, y: cy, t: 0, life: 0.55 + 0.3 * power, r: 120 * power + 60, seed: R() * 10 });
+  shake = Math.max(shake, 0.14 * power);
 }
 
 function checkLevelClear() {
@@ -995,19 +977,14 @@ function updateParticles(dt) {
     p.vy += p.grav * dt;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
-    // турбулентность: языки пламени колеблются вбок, ядро — почти нет
+    // турбулентность: языки пламени колеблются вбок, ядро — почти нет;
+    // дым клубится медленным завихрением
     if (p.type === 'fire' && p.wob) p.x += Math.sin(p.t * 13 + p.seed) * p.wob * dt;
+    if (p.type === 'smoke') p.x += Math.sin(p.t * 2.2 + p.seed) * 9 * dt;
     if (p.grow) p.size += p.grow * dt;
-    if (p.vr) p.rot += p.vr * dt;
     kept.push(p);
   }
   particles = kept;
-  const sk = [];
-  for (const s of shocks) {
-    s.t += dt;
-    if (s.t < s.life) sk.push(s);
-  }
-  shocks = sk;
   const lk = [];
   for (const l of lights) {
     l.t += dt;
@@ -1280,10 +1257,10 @@ function initGL() {
     ' // доменный warp: два слоя шума — пламя лижет и вихрит',
     ' vec2 q=vec2(fbm(fuv*7.+vec2(0.,-t*1.1)),fbm(fuv*7.+vec2(4.7,-t*.9)));',
     ' vec2 r=vec2(fbm(fuv*13.+q*1.8+vec2(1.5,-t*2.2)),fbm(fuv*13.+q*1.8+vec2(8.3,-t*1.9)));',
-    ' vec2 duv=fuv+(q-.5)*.06+(r-.5)*.04;',
+    ' vec2 duv=fuv+(q-.5)*.07+(r-.5)*.05;',
     ' float n=fbm(duv*22.+vec2(0.,-t*3.0));',
     ' float h=heat*(.3+1.45*n)+flash*(.45+.35*n);',
-    ' float fi=smoothstep(.10,.7,h);',
+    ' float fi=smoothstep(.08,.62,h);',
     ' // дым: медленный крупнозернистый шум — глушит пламя и слегка светит изнутри',
     ' float sn=fbm(fuv*8.+vec2(3.1,-t*.4)+q*.8);',
     ' float sa=smoke*smoothstep(.25,.85,sn+.25);',
@@ -1388,11 +1365,12 @@ function drawParticles() {
     ctx.drawImage(SPR.light, l.x - s / 2, l.y - s / 2, s, s);
   }
   ctx.restore();
-  // 1) дым — обычное смешивание, тёмные мягкие облака
+  // 1) дым — обычное смешивание: тяжёлые тёмные клубы с медленным мерцанием
   for (const p of particles) {
     if (p.type !== 'smoke') continue;
     const k = p.t / p.life;
-    ctx.globalAlpha = (1 - k) * 0.9;
+    const fl = 0.8 + 0.2 * Math.sin(p.t * 3.1 + p.seed);
+    ctx.globalAlpha = (1 - k) * (1 - k) * 0.85 * fl;
     ctx.drawImage(SPR.smoke, p.x - p.size, p.y - p.size, p.size * 2, p.size * 2);
   }
   ctx.globalAlpha = 1;
@@ -1439,54 +1417,6 @@ function drawParticles() {
         ctx.drawImage(SPR.ember, p.x - s / 2, p.y - s / 2, s, s);
       }
     }
-    ctx.restore();
-  }
-  // ударные волны — по-прежнему 2D-кольца, аддитивно
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const s of shocks) {
-    if (s.t < 0) continue;
-    const k = s.t / s.life;
-    if (s.kind === 'dust') {
-      // пыльное кольцо: медленнее, тусклое, шире — сгоняет пыль со взрыва
-      const r = s.maxR * (1 - Math.pow(1 - k, 1.8));
-      ctx.globalAlpha = 0.22 * (1 - k);
-      ctx.strokeStyle = '#c9a06a';
-      ctx.lineWidth = 6 * (1 - k) + 1.5;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-      ctx.stroke();
-    } else {
-      // фронт ударной волны: резкое расширение с замедлением, яркое тонкое кольцо
-      const r = s.maxR * (1 - Math.pow(1 - k, 3.2));
-      const fade = Math.pow(1 - k, 1.25);
-      ctx.globalAlpha = 0.7 * fade;
-      ctx.strokeStyle = '#fff6da';
-      ctx.lineWidth = 3 * fade + 0.5;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-      ctx.stroke();
-      // мягкое оранжевое свечение позади фронта
-      ctx.globalAlpha = 0.28 * fade;
-      ctx.strokeStyle = '#ff8c3a';
-      ctx.lineWidth = 9 * fade + 1;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, r * 0.93, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-  ctx.globalAlpha = 1;
-  // 3) каменные обломки — поверх, обычное смешивание
-  for (const p of particles) {
-    if (p.type !== 'debris') continue;
-    const k = p.t / p.life;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(p.rot);
-    ctx.globalAlpha = 1 - k * k;
-    ctx.fillStyle = p.color;
-    ctx.fillRect(-p.size / 2, -p.size * 0.35, p.size, p.size * 0.7);
     ctx.restore();
   }
   ctx.globalAlpha = 1;
