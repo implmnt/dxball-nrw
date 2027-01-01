@@ -51,7 +51,7 @@
     <span id="hud-lives">ЖИЗНИ: ●●●</span>
   </div>
   <canvas id="game" width="640" height="520"></canvas>
-  <div id="help">← → / A D / мышь — движение · Пробел / клик — пуск мяча и лазер · P — пауза</div>
+  <div id="help">← → / A D / мышь — движение · Пробел / клик — пуск мяча и лазер · P — пауза · на телефоне: ведите пальцем</div>
 </div>
 <script>
 "use strict";
@@ -438,6 +438,9 @@ let bannerT = 0, bannerSub = '';
 let popup = null;
 let shake = 0;
 let mouseX = null;
+// относительный drag на сенсоре: { startX, paddleX } — ракетка едет за
+// дельтой пальца, а не телепортируется под него
+let touchDrag = null;
 const keys = {};
 
 // тлеющие угли, поднимающиеся вверх (атмосфера NRfW)
@@ -1083,15 +1086,32 @@ canvas.addEventListener('mousedown', () => { SFX.init(); clickAction(); });
 canvas.addEventListener('touchstart', e => {
   e.preventDefault();
   SFX.init();
-  const r = canvas.getBoundingClientRect();
-  if (e.touches[0]) mouseX = (e.touches[0].clientX - r.left) * (W / r.width);
+  const t = e.touches[0];
+  if (t) {
+    const r = canvas.getBoundingClientRect();
+    // запоминаем точку касания и стартовую позицию ракетки — дальше
+    // управление относительное: палец не телепортирует ракетку под себя
+    touchDrag = {
+      startX: (t.clientX - r.left) * (W / r.width),
+      paddleX: paddle.x
+    };
+  }
   clickAction();
 }, { passive: false });
 canvas.addEventListener('touchmove', e => {
   e.preventDefault();
+  const t = e.touches[0];
+  if (!t || !touchDrag) return;
   const r = canvas.getBoundingClientRect();
-  if (e.touches[0]) mouseX = (e.touches[0].clientX - r.left) * (W / r.width);
+  const x = (t.clientX - r.left) * (W / r.width);
+  paddle.x = Math.max(4, Math.min(W - paddle.w - 4,
+    touchDrag.paddleX + (x - touchDrag.startX)));
 }, { passive: false });
+function endTouchDrag(e) {
+  if (e.touches.length === 0) touchDrag = null;
+}
+canvas.addEventListener('touchend', endTouchDrag, { passive: true });
+canvas.addEventListener('touchcancel', endTouchDrag, { passive: true });
 
 // ================= rendering =================
 function drawBrick(br) {
@@ -1514,7 +1534,7 @@ function drawLaunchHint() {
   ctx.font = '13px ' + FONT_GOTHIC;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('ПРОБЕЛ / КЛИК — пуск мяча', W / 2, PADDLE_Y - 24);
+  ctx.fillText('ПРОБЕЛ / КЛИК / ТАП — пуск мяча', W / 2, PADDLE_Y - 24);
 }
 
 function overlay(alpha, r, g, b) {
@@ -1542,19 +1562,20 @@ function drawMenu() {
   const lines = [
     '← → / A D / мышь — движение ракетки',
     'Пробел / клик — пуск мяча, стрельба лазером',
+    'Телефон: ведите пальцем — движение ракетки',
     'P — пауза'
   ];
   lines.forEach((s, i) => ctx.fillText(s, W / 2, 200 + i * 26));
 
   ctx.fillStyle = '#c9a24a';
   ctx.font = '700 16px ' + FONT_GOTHIC;
-  ctx.fillText('⸻ БОНУСЫ ⸻', W / 2, 296);
+  ctx.fillText('⸻ БОНУСЫ ⸻', W / 2, 308);
   const names = { W: 'широкая', M: 'мультибол', L: 'лазер', S: 'медленный', C: 'клей', E: '+жизнь', N: 'узкая', F: 'быстрый' };
   const kinds = ['W', 'M', 'L', 'S', 'C', 'E', 'N', 'F'];
   kinds.forEach((k, i) => {
     const col = i % 4, row = (i / 4) | 0;
     const x = 26 + col * 156;
-    const y = 326 + row * 30;
+    const y = 338 + row * 30;
     const def = POWERUPS[k];
     ctx.fillStyle = 'rgba(20,13,7,0.9)';
     roundRect(x, y - 9, 28, 18, 9);
