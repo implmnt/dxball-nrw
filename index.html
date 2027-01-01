@@ -244,7 +244,6 @@ const SPR = {
   yellow: makeGlowSprite([[0, 'rgba(255,236,160,1)'], [0.3, 'rgba(255,196,90,0.85)'], [0.65, 'rgba(240,130,40,0.35)'], [1, 'rgba(200,80,20,0)']]),
   orange: makeGlowSprite([[0, 'rgba(255,180,80,0.95)'], [0.35, 'rgba(235,110,35,0.7)'], [0.7, 'rgba(180,60,15,0.25)'], [1, 'rgba(120,30,5,0)']]),
   red:    makeGlowSprite([[0, 'rgba(220,90,35,0.8)'], [0.4, 'rgba(160,45,15,0.5)'], [0.75, 'rgba(90,20,8,0.15)'], [1, 'rgba(40,8,2,0)']]),
-  deepred: makeGlowSprite([[0, 'rgba(185,55,22,0.65)'], [0.45, 'rgba(125,28,10,0.38)'], [0.8, 'rgba(65,13,5,0.1)'], [1, 'rgba(28,5,2,0)']]),
   // отброс огня на окружение — очень мягкое затухание, как у костра в NRW
   light:  makeGlowSprite([[0, 'rgba(255,175,85,0.5)'], [0.35, 'rgba(235,115,40,0.24)'], [0.7, 'rgba(160,50,15,0.07)'], [1, 'rgba(80,20,5,0)']]),
   ember:  makeGlowSprite([[0, 'rgba(255,245,210,1)'], [0.2, 'rgba(255,190,90,0.9)'], [0.55, 'rgba(255,110,30,0.35)'], [1, 'rgba(200,60,10,0)']]),
@@ -397,9 +396,9 @@ const SFX = {
     }
     if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
   },
-  tone(freq, dur = 0.08, type = 'square', vol = 0.05, slideTo = null) {
+  tone(freq, dur = 0.08, type = 'square', vol = 0.05, slideTo = null, when = 0) {
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    const t = this.ctx.currentTime + when;
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     o.type = type;
@@ -411,7 +410,8 @@ const SFX = {
     o.start(t); o.stop(t + dur + 0.02);
   },
   seq(notes, step = 0.09, type = 'triangle', vol = 0.06) {
-    notes.forEach((f, i) => setTimeout(() => this.tone(f, step, type, vol), i * step * 1000));
+    // планирование через WebAudio-время, без setTimeout — нет утечек таймеров
+    notes.forEach((f, i) => this.tone(f, step, type, vol, null, i * step));
   },
   paddle() { this.tone(300, 0.06, 'square', 0.05); },
   wall()   { this.tone(220, 0.05, 'square', 0.04); },
@@ -493,10 +493,11 @@ function setTxt(el, txt) {
 
 function addScore(n) {
   score += n;
-  if (score > high) {
-    high = score;
-    try { localStorage.setItem('dxball2-high', String(high)); } catch (e) {}
-  }
+  if (score > high) high = score;
+}
+
+function saveHigh() {
+  try { localStorage.setItem('dxball2-high', String(high)); } catch (e) {}
 }
 
 function ballSpeed() {
@@ -526,6 +527,36 @@ function makeBrick(c, r, ch) {
   };
 }
 
+// все ли разрушаемые блоки достижимы: flood fill снизу вверх через
+// пустые и разрушаемые клетки (X непроходимы для мяча). Запечатанный
+// pocket из breakable-блоков = непроходимый уровень (softlock).
+function allBricksReachable(grid) {
+  const rows = grid.length, cols = BRICK_COLS;
+  const seen = grid.map(row => new Array(cols).fill(false));
+  const queue = [];
+  for (let c = 0; c < cols; c++) {
+    if (grid[rows - 1][c] !== 'X') { seen[rows - 1][c] = true; queue.push([rows - 1, c]); }
+  }
+  let head = 0;
+  while (head < queue.length) {
+    const [r, c] = queue[head++];
+    const nb = [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]];
+    for (const [nr, nc] of nb) {
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols || seen[nr][nc]) continue;
+      if (grid[nr][nc] === 'X') continue;
+      seen[nr][nc] = true;
+      queue.push([nr, nc]);
+    }
+  }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const ch = grid[r][c];
+      if (ch && ch !== '.' && ch !== 'X' && !seen[r][c]) return false;
+    }
+  }
+  return true;
+}
+
 function randomLevel() {
   const colors = '12345678';
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -535,7 +566,9 @@ function randomLevel() {
       let row = '';
       for (let c = 0; c < BRICK_COLS; c++) {
         const rnd = Math.random();
-        if (rnd < 0.10) row += 'X';
+        const prevX = c > 0 && row[c - 1] === 'X';
+        // X реже и не более одного подряд в строке — не запирают pockets
+        if (rnd < 0.06 && !prevX) row += 'X';
         else if (rnd < 0.28) row += 'T';
         else if (rnd < 0.34) row += 'P';
         else if (rnd < 0.85) row += colors[(Math.random() * colors.length) | 0];
@@ -544,7 +577,7 @@ function randomLevel() {
       grid.push(row);
     }
     const breakable = grid.join('').split('').filter(ch => ch !== '.' && ch !== 'X').length;
-    if (breakable >= 12) return grid;
+    if (breakable >= 12 && allBricksReachable(grid)) return grid;
   }
   return LEVELS[0];
 }
@@ -599,11 +632,12 @@ function launchBalls() {
 }
 
 function multiball() {
-  if (balls.length >= 12) return;
+  const CAP = 12;
   const add = [];
   for (const b of balls) {
     const ang = b.stuck ? -Math.PI / 2 + (Math.random() * 0.8 - 0.4) : Math.atan2(b.dy, b.dx);
     for (const da of [-0.45, 0.45]) {
+      if (balls.length + add.length >= CAP) break;
       add.push({
         x: b.x, y: b.y,
         dx: Math.cos(ang + da) * b.speed,
@@ -611,6 +645,7 @@ function multiball() {
         speed: b.speed, stuck: false, stuckOffset: 0, trail: []
       });
     }
+    if (balls.length + add.length >= CAP) break;
   }
   balls.push(...add);
 }
@@ -747,6 +782,7 @@ function checkLevelClear() {
   SFX.clear();
   if (level >= LEVELS.length) {
     mode = 'win';
+    saveHigh();
   } else {
     mode = 'levelup';
     bannerT = 0;
@@ -773,7 +809,9 @@ function hitBrick(br) {
 
 function ensureAngle(b) {
   const m = Math.hypot(b.dx, b.dy) || 1;
-  const minVert = 0.2;
+  // минимум ~20° от горизонтали: мяч не может зациклиться,
+  // бесконечно прыгая между стенами почти горизонтально
+  const minVert = 0.35;
   if (Math.abs(b.dy) / m < minVert) {
     const sign = b.dy >= 0 ? 1 : -1;
     b.dy = sign * m * minVert;
@@ -812,10 +850,13 @@ function loseLife() {
   SFX.lose();
   if (lives <= 0) {
     mode = 'gameover';
+    saveHigh();
   } else {
     clearEffects();
     powerups = [];
     lasers = [];
+    laserCooldown = 0;
+    popup = null;
     resetBallOnPaddle();
   }
 }
@@ -866,9 +907,9 @@ function updateBalls(dt) {
     const m = Math.hypot(b.dx, b.dy) || 1;
     b.x += b.dx / m * sp * dt;
     b.y += b.dy / m * sp * dt;
-    if (b.x < BALL_R) { b.x = BALL_R; b.dx = Math.abs(b.dx); SFX.wall(); }
-    if (b.x > W - BALL_R) { b.x = W - BALL_R; b.dx = -Math.abs(b.dx); SFX.wall(); }
-    if (b.y < BALL_R) { b.y = BALL_R; b.dy = Math.abs(b.dy); SFX.wall(); }
+    if (b.x < BALL_R) { b.x = BALL_R; b.dx = Math.abs(b.dx); ensureAngle(b); SFX.wall(); }
+    if (b.x > W - BALL_R) { b.x = W - BALL_R; b.dx = -Math.abs(b.dx); ensureAngle(b); SFX.wall(); }
+    if (b.y < BALL_R) { b.y = BALL_R; b.dy = Math.abs(b.dy); ensureAngle(b); SFX.wall(); }
     // paddle
     if (b.dy > 0 &&
         b.y + BALL_R >= PADDLE_Y && b.y <= PADDLE_Y + PADDLE_H &&
@@ -905,18 +946,21 @@ function fireLaser() {
 function updateLasers(dt) {
   const kept = [];
   for (const l of lasers) {
+    const prevY = l.y;
     l.y -= LASER_SPEED * dt;
     if (l.y < -12) continue;
-    let hit = false;
+    // sweep: лазер летит вверх, проверяем весь отрезок [l.y, prevY],
+    // чтобы быстрый лазер не проскочил тонкий блок между кадрами.
+    // Из всех задетых берём нижний (близжайший лазеру).
+    let hitBr = null;
     for (const br of bricks) {
       if (!br.alive) continue;
-      if (l.x >= br.x && l.x <= br.x + br.w && l.y >= br.y && l.y <= br.y + br.h) {
-        hitBrick(br);
-        hit = true;
-        break;
-      }
+      if (l.x < br.x || l.x > br.x + br.w) continue;
+      if (br.y + br.h < l.y || br.y > prevY) continue;
+      if (!hitBr || br.y > hitBr.y) hitBr = br;
     }
-    if (!hit) kept.push(l);
+    if (hitBr) hitBrick(hitBr);
+    else kept.push(l);
   }
   lasers = kept;
 }
@@ -1023,7 +1067,13 @@ window.addEventListener('keydown', e => {
   if (!e.repeat) handlePress(e.code);
 });
 window.addEventListener('keyup', e => { keys[e.code] = false; });
-window.addEventListener('blur', () => { if (mode === 'playing') mode = 'paused'; });
+window.addEventListener('blur', () => {
+  for (const k in keys) keys[k] = false; // не оставлять «залипшие» клавиши
+  if (mode === 'playing') mode = 'paused';
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { saveHigh(); for (const k in keys) keys[k] = false; }
+});
 
 canvas.addEventListener('mousemove', e => {
   const r = canvas.getBoundingClientRect();
@@ -1348,18 +1398,14 @@ function drawParticles() {
         const fl = 0.78 + 0.22 * Math.sin(p.t * 31 + p.seed) * Math.sin(p.t * 17 + p.seed * 2.3);
         // рваная кромка: размер «дышит» с собственным шумом частицы
         const nz = 0.88 + 0.24 * Math.sin(p.t * 23 + p.seed * 1.7);
-        // слой 1: тёмно-красное внешнее гало — самая холодная кромка пламени
-        ctx.globalAlpha = Math.pow(1 - k, 1.1) * 0.5 * fl;
-        const s1 = p.size * 2.9 * nz;
-        ctx.drawImage(SPR.deepred, p.x - s1 / 2, p.y - s1 / 2, s1, s1);
         ctx.save();
         ctx.translate(p.x, p.y);
         ctx.scale(p.core ? 1 : 0.72, p.core ? 1 : 1.5);
-        // слой 2: оранжевое тело языка пламени (рафта сдвинута в hotter-сторону)
+        // слой 1: оранжевое тело языка пламени (рафта сдвинута в hotter-сторону)
         ctx.globalAlpha = Math.pow(1 - k, 0.9) * fl;
-        const s2 = p.size * 2 * nz;
+        const s2 = p.size * 2.6 * nz;
         ctx.drawImage(fireSprite(Math.min(1, k + 0.15)), -s2 / 2, -s2 / 2, s2, s2);
-        // слой 3: белое горячее ядро — только у молодых частиц, как у костра
+        // слой 2: белое горячее ядро — только у молодых частиц, как у костра
         if (k < 0.55) {
           ctx.globalAlpha = (1 - k / 0.55) * 0.85 * fl;
           const s3 = p.size * (p.core ? 1.15 : 0.85) * nz;
